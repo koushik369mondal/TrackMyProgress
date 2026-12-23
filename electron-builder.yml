@@ -15,13 +15,18 @@ files:
 asarUnpack:
   - '**/*.node'
 npmRebuild: true
+publish:
+  - provider: github
+    owner: koushik369mondal
+    repo: TrackMyProgress
+    releaseType: release
 win:
   target:
     - target: nsis
       arch:
         - x64
   icon: build/icon.ico
-  artifactName: '${productName} Setup.${ext}'
+  artifactName: '${productName}-Setup-${version}.${ext}'
   requestedExecutionLevel: asInvoker
 nsis:
   oneClick: false

@@ -1,9 +1,20 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Clock, Play, Trash2, X } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Download,
+  Play,
+  RotateCw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { Session } from './types/session';
 import type { CreateSubjectPayload, Subject } from './types/subject';
 import { useSubjects } from './hooks/useSubjects';
 import { useTimer } from './hooks/useTimer';
+import { useUpdater } from './hooks/useUpdater';
 import { formatLocalDateTime } from './utils/dateUtils';
 import { formatTimerHMS } from './utils/formatDuration';
 import { MainLayout } from './components/layout/MainLayout';
@@ -68,6 +79,10 @@ export const App: React.FC = () => {
       bumpRefresh();
       void refreshSubjects();
     },
+  });
+
+  const updater = useUpdater({
+    onNotify: notify,
   });
 
   useEffect(() => {
@@ -268,11 +283,117 @@ export const App: React.FC = () => {
         {currentPage === 'settings' && (
           <Settings
             refreshToken={refreshToken}
+            updateState={updater.state}
+            onCheckUpdates={async () => {
+              await updater.checkForUpdates();
+            }}
+            onDownloadUpdate={async () => {
+              await updater.downloadUpdate();
+            }}
+            onInstallUpdate={async () => {
+              await updater.installAndRestart(false);
+            }}
             onDataChanged={handleGlobalDataChanged}
             onNotify={notify}
           />
         )}
       </MainLayout>
+
+      {/* Subtle global update notification when a new release is available or ready */}
+      {updater.showBanner && !toast && (
+        <div className="fixed bottom-5 right-5 z-[55] animate-toast-in">
+          <div className="flex items-center gap-3 px-4 py-3 rounded-xl bg-[#121826] border border-blue-500/35 shadow-2xl text-xs max-w-md">
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold text-[#F1F3F9]">
+                {updater.state.status === 'downloaded'
+                  ? `Update v${updater.state.availableVersion} Ready`
+                  : `Update v${updater.state.availableVersion} Available`}
+              </div>
+              <div className="text-[11px] text-[#94A3B8] mt-0.5">
+                {updater.state.status === 'downloaded'
+                  ? 'Restart to install. Your study data is safe.'
+                  : 'Download from Settings whenever you are ready.'}
+              </div>
+            </div>
+            {updater.state.status === 'downloaded' ? (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => void updater.installAndRestart(false)}
+                icon={<RotateCw className="w-3.5 h-3.5" />}
+              >
+                Install
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setCurrentPage('settings');
+                  void updater.downloadUpdate();
+                }}
+                icon={<Download className="w-3.5 h-3.5" />}
+              >
+                Download
+              </Button>
+            )}
+            <button
+              type="button"
+              onClick={updater.dismissBanner}
+              className="text-[#64748B] hover:text-white cursor-pointer"
+              aria-label="Dismiss update notification"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Active study session warning before installing update */}
+      <Modal
+        open={Boolean(updater.pendingInstallConfirm)}
+        onClose={updater.cancelInstallConfirm}
+        title="Active Study Session in Progress"
+        description="TrackMyProgress will never interrupt your study session without confirmation."
+        size="sm"
+      >
+        {updater.pendingInstallConfirm && (
+          <div className="space-y-4">
+            <div className="flex items-start gap-3 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25">
+              <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-xs text-amber-100 leading-relaxed">
+                You currently have a{' '}
+                <span className="font-semibold text-white">
+                  {updater.pendingInstallConfirm.status}
+                </span>{' '}
+                session for{' '}
+                <span className="font-semibold text-white">
+                  {updater.pendingInstallConfirm.subject_name}
+                </span>{' '}
+                (
+                <span className="font-mono tabular-nums">
+                  {formatTimerHMS(timer.activeSession ? timer.elapsedSeconds : updater.pendingInstallConfirm.elapsed_seconds)}
+                </span>
+                ). Installing the update will safely pause this session, save your SQLite database,
+                and restart the app. You will be prompted to resume it right after updating.
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#1E2430]">
+              <Button variant="ghost" onClick={updater.cancelInstallConfirm}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => void updater.installAndRestart(true)}
+                icon={<RotateCw className="w-3.5 h-3.5" />}
+              >
+                Pause, Install & Restart
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Post-stop session notes modal */}
       <SessionNotesModal

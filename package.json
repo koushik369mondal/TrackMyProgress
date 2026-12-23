@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "description": "Track Your Time. Measure Your Progress. Offline Desktop Study Progress Tracker.",
   "author": "TrackMyProgress",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/koushik369mondal/TrackMyProgress.git"
+  },
   "main": "dist-electron/main.js",
   "private": true,
   "scripts": {
@@ -11,12 +15,14 @@
     "build:renderer": "vite build",
     "build:app": "npm run build:electron && npm run build:renderer",
     "build": "npm run build:app && electron-builder --win nsis --x64",
+    "publish": "npm run build:app && electron-builder --win nsis --x64 --publish always",
     "preview": "npm run build:app && cross-env NODE_ENV=production electron .",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "postinstall": "electron-builder install-app-deps"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
+    "electron-updater": "^6.8.11",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

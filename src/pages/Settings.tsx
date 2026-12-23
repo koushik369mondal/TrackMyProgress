@@ -12,19 +12,29 @@ import {
   Upload,
 } from 'lucide-react';
 import type { AppSettingsInfo } from '../types/session';
+import type { UpdateState } from '../types/update';
 import { formatFileSize } from '../utils/formatDuration';
 import { Button } from '../components/common/Button';
 import { Modal } from '../components/common/Modal';
 import { Loading } from '../components/common/Loading';
+import { UpdateSection } from '../components/settings/UpdateSection';
 
 interface SettingsProps {
   refreshToken: number;
+  updateState: UpdateState;
+  onCheckUpdates: () => Promise<void>;
+  onDownloadUpdate: () => Promise<void>;
+  onInstallUpdate: () => Promise<void>;
   onDataChanged: () => void;
   onNotify: (message: string, type?: 'success' | 'error') => void;
 }
 
 export const Settings: React.FC<SettingsProps> = ({
   refreshToken,
+  updateState,
+  onCheckUpdates,
+  onDownloadUpdate,
+  onInstallUpdate,
   onDataChanged,
   onNotify,
 }) => {
@@ -218,6 +228,14 @@ export const Settings: React.FC<SettingsProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Application Updates */}
+      <UpdateSection
+        updateState={updateState}
+        onCheck={onCheckUpdates}
+        onDownload={onDownloadUpdate}
+        onInstallAndRestart={onInstallUpdate}
+      />
 
       {/* Backup & Export */}
       <section className="bg-[#12161E] border border-[#1E2430] rounded-xl overflow-hidden">

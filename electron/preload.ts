@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 
 const api = {
   subjects: {
@@ -57,6 +57,22 @@ const api = {
   },
   app: {
     openDatabaseFolder: () => ipcRenderer.invoke('app:openDatabaseFolder'),
+  },
+  updates: {
+    getState: () => ipcRenderer.invoke('updates:getState'),
+    check: () => ipcRenderer.invoke('updates:check'),
+    download: () => ipcRenderer.invoke('updates:download'),
+    installAndRestart: (options?: { confirmActiveSession?: boolean }) =>
+      ipcRenderer.invoke('updates:installAndRestart', options),
+    onStateChange: (callback: (state: unknown) => void) => {
+      const listener = (_event: IpcRendererEvent, nextState: unknown) => {
+        callback(nextState);
+      };
+      ipcRenderer.on('updates:stateChanged', listener);
+      return () => {
+        ipcRenderer.removeListener('updates:stateChanged', listener);
+      };
+    },
   },
 };
 

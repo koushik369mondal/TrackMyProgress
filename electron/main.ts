@@ -11,9 +11,12 @@ import {
 import { registerDashboardHandlers } from './ipc/dashboardHandlers';
 import { registerSessionHandlers } from './ipc/sessionHandlers';
 import { registerSubjectHandlers } from './ipc/subjectHandlers';
+import { registerUpdateHandlers } from './ipc/updateHandlers';
+import { checkForUpdates, initUpdater } from './updater';
 
 let mainWindow: BrowserWindow | null = null;
 let heartbeatTimer: NodeJS.Timeout | null = null;
+let startupUpdateTimer: NodeJS.Timeout | null = null;
 let isShuttingDown = false;
 
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
@@ -162,6 +165,10 @@ function stopHeartbeat(): void {
 function gracefulShutdown(): void {
   if (isShuttingDown) return;
   isShuttingDown = true;
+  if (startupUpdateTimer) {
+    clearTimeout(startupUpdateTimer);
+    startupUpdateTimer = null;
+  }
   stopHeartbeat();
   try {
     pauseActiveSessionOnQuit();
@@ -196,9 +203,26 @@ if (!gotLock) {
     registerSubjectHandlers();
     registerSessionHandlers();
     registerDashboardHandlers(() => mainWindow);
+    registerUpdateHandlers();
+
+    initUpdater(
+      () => mainWindow,
+      () => {
+        if (startupUpdateTimer) {
+          clearTimeout(startupUpdateTimer);
+          startupUpdateTimer = null;
+        }
+        stopHeartbeat();
+      }
+    );
 
     mainWindow = createMainWindow();
     startHeartbeat();
+
+    // Check for updates shortly after startup without blocking initial render
+    startupUpdateTimer = setTimeout(() => {
+      void checkForUpdates(true);
+    }, 3000);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {

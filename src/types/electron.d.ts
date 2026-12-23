@@ -9,6 +9,7 @@ import type {
   Subject,
   UpdateSubjectPayload,
 } from './subject';
+import type { InstallUpdateResult, UpdateState } from './update';
 
 export type IpcResult<T> =
   | { success: true; data: T }
@@ -67,6 +68,15 @@ export interface TrackMyProgressAPI {
   };
   app: {
     openDatabaseFolder: () => Promise<IpcResult<boolean>>;
+  };
+  updates: {
+    getState: () => Promise<IpcResult<UpdateState>>;
+    check: () => Promise<IpcResult<UpdateState>>;
+    download: () => Promise<IpcResult<UpdateState>>;
+    installAndRestart: (options?: {
+      confirmActiveSession?: boolean;
+    }) => Promise<IpcResult<InstallUpdateResult>>;
+    onStateChange: (callback: (state: UpdateState) => void) => () => void;
   };
 }
 
