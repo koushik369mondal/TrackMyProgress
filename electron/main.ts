@@ -17,6 +17,61 @@ let heartbeatTimer: NodeJS.Timeout | null = null;
 let isShuttingDown = false;
 
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
+const ZOOM_MIN = 0.5;
+const ZOOM_MAX = 2.0;
+const ZOOM_STEP = 0.1;
+
+function adjustZoom(win: BrowserWindow, action: number | 'reset'): void {
+  if (win.isDestroyed()) return;
+  if (action === 'reset') {
+    win.webContents.setZoomFactor(1);
+    return;
+  }
+  const current = win.webContents.getZoomFactor();
+  const next = Math.round((current + action) * 10) / 10;
+  const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next));
+  win.webContents.setZoomFactor(clamped);
+}
+
+function registerZoomShortcuts(win: BrowserWindow): void {
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+
+    // Require Ctrl (or Cmd) without Alt so normal typing & AltGr symbols are untouched
+    const hasPrimaryModifier = input.control || input.meta;
+    if (!hasPrimaryModifier || input.alt) return;
+
+    const { key, code, shift } = input;
+
+    const isZoomIn =
+      key === '+' ||
+      key === '=' ||
+      key === 'Add' ||
+      code === 'Equal' ||
+      code === 'NumpadAdd';
+
+    const isZoomOut =
+      key === '-' ||
+      key === '_' ||
+      key === 'Subtract' ||
+      code === 'Minus' ||
+      code === 'NumpadSubtract';
+
+    const isZoomReset =
+      !shift && (key === '0' || code === 'Digit0' || code === 'Numpad0');
+
+    if (isZoomIn) {
+      event.preventDefault();
+      adjustZoom(win, ZOOM_STEP);
+    } else if (isZoomOut) {
+      event.preventDefault();
+      adjustZoom(win, -ZOOM_STEP);
+    } else if (isZoomReset) {
+      event.preventDefault();
+      adjustZoom(win, 'reset');
+    }
+  });
+}
 
 function getWindowIconPath(): string | undefined {
   const icoPath = path.join(__dirname, '..', 'build', 'icon.ico');
@@ -50,6 +105,8 @@ function createMainWindow(): BrowserWindow {
       devTools: !app.isPackaged,
     },
   });
+
+  registerZoomShortcuts(win);
 
   // Prevent opening arbitrary external popups or navigating away
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
