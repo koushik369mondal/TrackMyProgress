@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import { closeDatabase, initDatabase } from './database/connection';
@@ -20,6 +20,7 @@ let startupUpdateTimer: NodeJS.Timeout | null = null;
 let isShuttingDown = false;
 
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
+const IS_MAC = process.platform === 'darwin';
 const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 2.0;
 const ZOOM_STEP = 0.1;
@@ -40,8 +41,8 @@ function registerZoomShortcuts(win: BrowserWindow): void {
   win.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
 
-    // Require Ctrl (or Cmd) without Alt so normal typing & AltGr symbols are untouched
-    const hasPrimaryModifier = input.control || input.meta;
+    // Use Cmd on macOS and Ctrl on Windows/Linux; exclude Alt so AltGr symbols are untouched
+    const hasPrimaryModifier = IS_MAC ? input.meta : input.control;
     if (!hasPrimaryModifier || input.alt) return;
 
     const { key, code, shift } = input;
@@ -88,6 +89,90 @@ function getWindowIconPath(): string | undefined {
   return undefined;
 }
 
+function setupApplicationMenu(): void {
+  if (!IS_MAC) {
+    // Keep clean hidden menu bar on Windows/Linux; zoom handled via before-input-event
+    Menu.setApplicationMenu(null);
+    return;
+  }
+
+  const getTargetWindow = () => BrowserWindow.getFocusedWindow() ?? mainWindow;
+
+  const template: MenuItemConstructorOptions[] = [
+    {
+      label: app.name,
+      submenu: [
+        { role: 'about' },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        {
+          label: 'Zoom In',
+          accelerator: 'CommandOrControl+=',
+          click: () => {
+            const win = getTargetWindow();
+            if (win) adjustZoom(win, ZOOM_STEP);
+          },
+        },
+        {
+          label: 'Zoom Out',
+          accelerator: 'CommandOrControl+-',
+          click: () => {
+            const win = getTargetWindow();
+            if (win) adjustZoom(win, -ZOOM_STEP);
+          },
+        },
+        {
+          label: 'Actual Size',
+          accelerator: 'CommandOrControl+0',
+          click: () => {
+            const win = getTargetWindow();
+            if (win) adjustZoom(win, 'reset');
+          },
+        },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+        ...(!app.isPackaged
+          ? ([{ type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools' }] as MenuItemConstructorOptions[])
+          : []),
+      ],
+    },
+    {
+      label: 'Window',
+      submenu: [
+        { role: 'minimize' },
+        { role: 'zoom' },
+        { type: 'separator' },
+        { role: 'front' },
+      ],
+    },
+  ];
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1440,
@@ -96,7 +181,7 @@ function createMainWindow(): BrowserWindow {
     minHeight: 700,
     title: 'TrackMyProgress',
     backgroundColor: '#0B0D12',
-    autoHideMenuBar: true,
+    autoHideMenuBar: !IS_MAC,
     show: false,
     icon: getWindowIconPath(),
     webPreferences: {
@@ -216,6 +301,7 @@ if (!gotLock) {
       }
     );
 
+    setupApplicationMenu();
     mainWindow = createMainWindow();
     startHeartbeat();
 
@@ -227,6 +313,9 @@ if (!gotLock) {
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
         mainWindow = createMainWindow();
+      } else if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
       }
     });
   });
@@ -236,8 +325,9 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', () => {
-    gracefulShutdown();
-    if (process.platform !== 'darwin') {
+    // On macOS, keep the app and SQLite connection alive in the Dock until Cmd+Q
+    if (!IS_MAC) {
+      gracefulShutdown();
       app.quit();
     }
   });

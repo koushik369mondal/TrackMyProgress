@@ -20,14 +20,16 @@ publish:
     owner: koushik369mondal
     repo: TrackMyProgress
     releaseType: release
+
 win:
   target:
     - target: nsis
       arch:
         - x64
   icon: build/icon.ico
-  artifactName: '${productName}-Setup-${version}.${ext}'
+  artifactName: '${productName}-Setup.${ext}'
   requestedExecutionLevel: asInvoker
+
 nsis:
   oneClick: false
   perMachine: false
@@ -40,3 +42,37 @@ nsis:
   installerIcon: build/icon.ico
   uninstallerIcon: build/icon.ico
   installerHeaderIcon: build/icon.ico
+
+mac:
+  category: public.app-category.productivity
+  icon: build/icon.png
+  artifactName: '${productName}-macOS-${arch}.${ext}'
+  target:
+    - target: dmg
+      arch:
+        - x64
+        - arm64
+    - target: zip
+      arch:
+        - x64
+        - arm64
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  notarize: false
+  extendInfo:
+    CFBundleDisplayName: TrackMyProgress
+    CFBundleName: TrackMyProgress
+    LSApplicationCategoryType: public.app-category.productivity
+
+dmg:
+  title: 'TrackMyProgress'
+  artifactName: '${productName}-macOS-${arch}.${ext}'
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications

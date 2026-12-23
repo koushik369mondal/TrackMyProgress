@@ -148,7 +148,7 @@ function formatUpdaterError(err: unknown): string {
   }
 
   if (lower.includes('app-update.yml') || lower.includes('not packed')) {
-    return 'Automatic updates are only available in the installed Windows application.';
+    return 'Automatic updates are only available in the installed desktop application.';
   }
 
   return message ? `Update check failed: ${message.split('\n')[0]}` : 'An unexpected update error occurred.';
@@ -289,7 +289,7 @@ export async function checkForUpdates(silent = false): Promise<UpdateState> {
     if (!silent) {
       setState({
         status: 'error',
-        error: 'Update checks run against GitHub Releases in the installed Windows application.',
+        error: 'Update checks run against GitHub Releases in the installed desktop application.',
         lastCheckedAt: new Date().toISOString(),
       });
     }
