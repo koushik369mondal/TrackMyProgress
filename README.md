@@ -46,22 +46,20 @@ Every subject, timer state, session duration, and note is stored directly on you
 
 ## Screenshots
 
-> Add your actual application screenshots inside the `screenshots/` folder using the filenames below (or update the paths to match your files).
-
 | Dashboard | Study Timer |
 | :---: | :---: |
-| ![Dashboard Preview](screenshots/dashboard.png) | ![Study Timer Preview](screenshots/timer.png) |
+| ![Dashboard](src/screenshots/dashboard.png) | ![Study Timer](src/screenshots/timer.png) |
 | *KPI cards, weekly activity bar chart & subject distribution* | *Per-subject `HH:MM:SS` stopwatch with controls* |
 
 | My Subjects | Session History |
 | :---: | :---: |
-| ![My Subjects Preview](screenshots/subjects.png) | ![Session History Preview](screenshots/history.png) |
+| ![My Subjects](src/screenshots/subjects.png) | ![Session History](src/screenshots/history.png) |
 | *Custom subjects with icons, colors & archive support* | *Search, filter, sort & edit past session notes* |
 
 | Settings & Backups |
 | :---: |
-| ![Settings Preview](screenshots/settings.png) |
-| *Local SQLite info, backup/restore & CSV export* |
+| ![Settings](src/screenshots/settings.png) |
+| *Local SQLite info, updates, backup/restore & CSV export* |
 
 ---
 
@@ -170,11 +168,10 @@ npm run preview
 
 ```text
 TrackMyProgress/
-├── src/                  # React frontend (pages, components, hooks, types, utils, styles)
+├── src/                  # React frontend (pages, components, hooks, types, utils, styles, screenshots/)
 ├── electron/             # Electron main process, sandboxed preload, SQLite database & IPC handlers
 ├── build/                # Packaging resources such as application icons (icon.ico, icon.png)
 ├── release/              # Output folder generated when running `npm run build` (NSIS installer)
-├── screenshots/          # Documentation screenshots referenced in this README
 ├── index.html            # Vite HTML entry point
 ├── vite.config.ts        # Vite bundler configuration
 ├── tsconfig.json         # TypeScript config for the React renderer
