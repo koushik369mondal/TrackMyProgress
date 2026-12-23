@@ -1,0 +1,37 @@
+appId: com.trackmyprogress.desktop
+productName: TrackMyProgress
+copyright: Copyright © 2026 TrackMyProgress
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - build/icon.ico
+  - build/icon.png
+  - package.json
+  - node_modules/**/*
+  - '!node_modules/.cache'
+asarUnpack:
+  - '**/*.node'
+npmRebuild: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: '${productName} Setup.${ext}'
+  requestedExecutionLevel: asInvoker
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: TrackMyProgress
+  uninstallDisplayName: TrackMyProgress
+  deleteAppDataOnUninstall: false
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
