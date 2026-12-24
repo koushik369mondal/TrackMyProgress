@@ -28,6 +28,7 @@ import { Dashboard } from './pages/Dashboard';
 import { Subjects } from './pages/Subjects';
 import { Timer } from './pages/Timer';
 import { History } from './pages/History';
+import { Activity } from './pages/Activity';
 import { Settings } from './pages/Settings';
 
 const PAGE_META: Record<NavPage, { title: string; subtitle: string }> = {
@@ -35,6 +36,10 @@ const PAGE_META: Record<NavPage, { title: string; subtitle: string }> = {
   subjects: { title: 'My Subjects', subtitle: 'Manage your learning areas and categories' },
   timer: { title: 'Study Timer', subtitle: 'Focused per-subject stopwatch' },
   history: { title: 'Session History', subtitle: 'Review, filter, and edit past sessions' },
+  activity: {
+    title: 'Activity Tracking',
+    subtitle: 'Local desktop, browser & productivity insights',
+  },
   settings: { title: 'Settings', subtitle: 'Local storage, backups, and data export' },
 };
 
@@ -49,6 +54,7 @@ export const App: React.FC = () => {
   const [selectedSubjectId, setSelectedSubjectId] = useState<number | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [appVersion, setAppVersion] = useState('1.0.0');
+  const [activityActive, setActivityActive] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
   const [quickDetailSession, setQuickDetailSession] = useState<Session | null>(null);
 
@@ -91,6 +97,17 @@ export const App: React.FC = () => {
         setAppVersion(res.data.version);
       }
     });
+    void window.trackMyProgress.activity.getStatus().then((res) => {
+      if (res.success) {
+        setActivityActive(
+          res.data.trackingEnabled && !res.data.paused && !res.data.isSleeping
+        );
+      }
+    });
+    const unsubActivity = window.trackMyProgress.activity.onStatusChange((st) => {
+      setActivityActive(st.trackingEnabled && !st.paused && !st.isSleeping);
+    });
+    return unsubActivity;
   }, []);
 
   // Re-sync subjects whenever global data changes (backup import, reset, etc.)
@@ -225,6 +242,7 @@ export const App: React.FC = () => {
         activeSession={timer.activeSession}
         elapsedSeconds={timer.elapsedSeconds}
         appVersion={appVersion}
+        activityActive={activityActive}
         onQuickStart={() => setCurrentPage('timer')}
       >
         {currentPage === 'dashboard' && (
@@ -278,6 +296,10 @@ export const App: React.FC = () => {
             onDataChanged={bumpRefresh}
             onNotify={notify}
           />
+        )}
+
+        {currentPage === 'activity' && (
+          <Activity onNotify={notify} onStatusSync={setActivityActive} />
         )}
 
         {currentPage === 'settings' && (

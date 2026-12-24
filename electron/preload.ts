@@ -74,6 +74,37 @@ const api = {
       };
     },
   },
+  activity: {
+    getStatus: () => ipcRenderer.invoke('activity:getStatus'),
+    getDashboard: (date?: string) => ipcRenderer.invoke('activity:getDashboard', date),
+    getSettings: () => ipcRenderer.invoke('activity:getSettings'),
+    updateSettings: (payload: Record<string, unknown>) =>
+      ipcRenderer.invoke('activity:updateSettings', payload),
+    setEnabled: (enabled: boolean) => ipcRenderer.invoke('activity:setEnabled', enabled),
+    pause: () => ipcRenderer.invoke('activity:pause'),
+    resume: () => ipcRenderer.invoke('activity:resume'),
+    requestPermission: () => ipcRenderer.invoke('activity:requestPermission'),
+    getApplications: () => ipcRenderer.invoke('activity:getApplications'),
+    getWebsites: () => ipcRenderer.invoke('activity:getWebsites'),
+    updateApplicationRule: (id: number, payload: Record<string, unknown>) =>
+      ipcRenderer.invoke('activity:updateApplicationRule', id, payload),
+    updateWebsiteRule: (id: number, payload: Record<string, unknown>) =>
+      ipcRenderer.invoke('activity:updateWebsiteRule', id, payload),
+    addWebsiteRule: (payload: { domain: string; category: string; isExcluded?: boolean }) =>
+      ipcRenderer.invoke('activity:addWebsiteRule', payload),
+    reclassifySession: (id: number, payload: { category: string; applyAsRule?: boolean }) =>
+      ipcRenderer.invoke('activity:reclassifySession', id, payload),
+    clearHistory: () => ipcRenderer.invoke('activity:clearHistory'),
+    onStatusChange: (callback: (status: unknown) => void) => {
+      const listener = (_event: IpcRendererEvent, nextStatus: unknown) => {
+        callback(nextStatus);
+      };
+      ipcRenderer.on('activity:statusChanged', listener);
+      return () => {
+        ipcRenderer.removeListener('activity:statusChanged', listener);
+      };
+    },
+  },
 };
 
 contextBridge.exposeInMainWorld('trackMyProgress', api);

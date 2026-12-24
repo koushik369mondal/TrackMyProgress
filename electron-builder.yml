@@ -29,6 +29,9 @@ win:
   icon: build/icon.ico
   artifactName: '${productName}-Setup.${ext}'
   requestedExecutionLevel: asInvoker
+  extraResources:
+    - from: native/windows/build/TrackMyProgressMonitor.exe
+      to: native/TrackMyProgressMonitor.exe
 
 nsis:
   oneClick: false
@@ -47,6 +50,9 @@ mac:
   category: public.app-category.productivity
   icon: build/icon.png
   artifactName: '${productName}-macOS-${arch}.${ext}'
+  extraResources:
+    - from: native/macos/build/TrackMyProgressMonitor
+      to: native/TrackMyProgressMonitor
   target:
     - target: dmg
       arch:

@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Activity,
   BookMarked,
   Clock,
   Database,
@@ -12,7 +13,7 @@ import {
 import { formatTimerHMS } from '../../utils/formatDuration';
 import type { Session } from '../../types/session';
 
-export type NavPage = 'dashboard' | 'subjects' | 'timer' | 'history' | 'settings';
+export type NavPage = 'dashboard' | 'subjects' | 'timer' | 'history' | 'activity' | 'settings';
 
 interface SidebarProps {
   currentPage: NavPage;
@@ -20,6 +21,7 @@ interface SidebarProps {
   activeSession: Session | null;
   elapsedSeconds: number;
   appVersion: string;
+  activityActive?: boolean;
 }
 
 const NAV_ITEMS: Array<{
@@ -31,6 +33,7 @@ const NAV_ITEMS: Array<{
   { id: 'subjects', label: 'My Subjects', icon: BookMarked },
   { id: 'timer', label: 'Study Timer', icon: Timer },
   { id: 'history', label: 'Session History', icon: History },
+  { id: 'activity', label: 'Activity', icon: Activity },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -40,6 +43,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeSession,
   elapsedSeconds,
   appVersion,
+  activityActive = false,
 }) => {
   return (
     <aside className="w-[244px] shrink-0 bg-[#0F1218] border-r border-[#1E2430] flex flex-col select-none">
@@ -97,6 +101,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   />
                   {formatTimerHMS(elapsedSeconds)}
                 </span>
+              )}
+              {item.id === 'activity' && activityActive && (
+                <span
+                  className="w-2 h-2 rounded-full bg-emerald-400/90 shrink-0"
+                  title="Activity monitoring active"
+                />
               )}
             </button>
           );

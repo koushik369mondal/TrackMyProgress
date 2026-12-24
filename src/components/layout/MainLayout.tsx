@@ -11,6 +11,7 @@ interface MainLayoutProps {
   activeSession: Session | null;
   elapsedSeconds: number;
   appVersion: string;
+  activityActive?: boolean;
   onQuickStart: () => void;
   children: React.ReactNode;
 }
@@ -23,6 +24,7 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
   activeSession,
   elapsedSeconds,
   appVersion,
+  activityActive = false,
   onQuickStart,
   children,
 }) => {
@@ -34,6 +36,7 @@ export const MainLayout: React.FC<MainLayoutProps> = ({
         activeSession={activeSession}
         elapsedSeconds={elapsedSeconds}
         appVersion={appVersion}
+        activityActive={activityActive}
       />
 
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">

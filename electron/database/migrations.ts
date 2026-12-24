@@ -1,5 +1,12 @@
 import type Database from 'better-sqlite3';
-import { DEFAULT_SUBJECTS, INITIAL_SCHEMA_SQL } from './schema';
+import {
+  ACTIVITY_SCHEMA_SQL,
+  DEFAULT_ACTIVITY_APP_RULES,
+  DEFAULT_ACTIVITY_SETTINGS,
+  DEFAULT_ACTIVITY_WEBSITE_RULES,
+  DEFAULT_SUBJECTS,
+  INITIAL_SCHEMA_SQL,
+} from './schema';
 
 interface Migration {
   version: number;
@@ -10,6 +17,40 @@ interface Migration {
 function getColumnNames(db: Database.Database, table: string): Set<string> {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
   return new Set(rows.map((r) => r.name));
+}
+
+function seedActivityDefaults(db: Database.Database): void {
+  const now = new Date().toISOString();
+
+  const insertSetting = db.prepare(`
+    INSERT OR IGNORE INTO activity_settings (key, value, updated_at)
+    VALUES (?, ?, ?)
+  `);
+  for (const [key, value] of Object.entries(DEFAULT_ACTIVITY_SETTINGS)) {
+    insertSetting.run(key, value, now);
+  }
+
+  const insertAppRule = db.prepare(`
+    INSERT OR IGNORE INTO tracked_applications (
+      process_name, display_name, executable_path, bundle_id, category,
+      rule_source, is_excluded, total_seconds, last_seen_at, created_at, updated_at
+    )
+    VALUES (?, ?, '', '', ?, 'default', 0, 0, NULL, ?, ?)
+  `);
+  for (const rule of DEFAULT_ACTIVITY_APP_RULES) {
+    insertAppRule.run(rule.process_name, rule.display_name, rule.category, now, now);
+  }
+
+  const insertWebRule = db.prepare(`
+    INSERT OR IGNORE INTO tracked_websites (
+      domain, display_name, category, rule_source, is_excluded,
+      total_seconds, last_seen_at, created_at, updated_at
+    )
+    VALUES (?, ?, ?, 'default', 0, 0, NULL, ?, ?)
+  `);
+  for (const rule of DEFAULT_ACTIVITY_WEBSITE_RULES) {
+    insertWebRule.run(rule.domain, rule.display_name, rule.category, now, now);
+  }
 }
 
 const MIGRATIONS: Migration[] = [
@@ -74,6 +115,14 @@ const MIGRATIONS: Migration[] = [
           ON sessions((1))
           WHERE status IN ('running', 'paused');
       `);
+    },
+  },
+  {
+    version: 3,
+    name: 'activity_monitoring_tables',
+    up: (db) => {
+      db.exec(ACTIVITY_SCHEMA_SQL);
+      seedActivityDefaults(db);
     },
   },
 ];

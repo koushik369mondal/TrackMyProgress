@@ -76,7 +76,84 @@ function buildAppSources() {
   run(npmCmd, ['run', 'build:app']);
 }
 
+function buildWindowsNativeHelper() {
+  const outDir = path.join(ROOT, 'native', 'windows', 'build');
+  const outExe = path.join(outDir, 'TrackMyProgressMonitor.exe');
+  const srcFile = path.join(ROOT, 'native', 'windows', 'TrackMyProgressMonitor.cs');
+  const csc = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe';
+  const wpf = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\WPF';
+
+  if (!fs.existsSync(csc)) {
+    throw new Error('Windows C# compiler (csc.exe) not found at ' + csc);
+  }
+
+  fs.mkdirSync(outDir, { recursive: true });
+  console.log('\n[TrackMyProgress] Compiling native Windows activity monitor helper...');
+  const res = spawnSync(
+    csc,
+    [
+      '/nologo',
+      '/target:exe',
+      '/platform:x64',
+      '/optimize+',
+      `/out:${outExe}`,
+      `/reference:${path.join(wpf, 'UIAutomationClient.dll')}`,
+      `/reference:${path.join(wpf, 'UIAutomationTypes.dll')}`,
+      `/reference:${path.join(wpf, 'WindowsBase.dll')}`,
+      srcFile,
+    ],
+    { cwd: ROOT, stdio: 'inherit' }
+  );
+  if (res.error) throw res.error;
+  if (res.status !== 0) {
+    throw new Error('Failed to compile native Windows activity monitor helper.');
+  }
+}
+
+function buildMacNativeHelper() {
+  const outDir = path.join(ROOT, 'native', 'macos', 'build');
+  const outBin = path.join(outDir, 'TrackMyProgressMonitor');
+  const srcFile = path.join(ROOT, 'native', 'macos', 'TrackMyProgressMonitor.swift');
+
+  fs.mkdirSync(outDir, { recursive: true });
+  console.log('\n[TrackMyProgress] Compiling native macOS Swift activity monitor helper...');
+
+  // Attempt universal (arm64 + x64) binary first, falling back to host arch
+  const arm64Bin = path.join(outDir, 'TrackMyProgressMonitor-arm64');
+  const x64Bin = path.join(outDir, 'TrackMyProgressMonitor-x64');
+  const commonFlags = ['-O', '-framework', 'AppKit', '-framework', 'ApplicationServices'];
+
+  const rArm = spawnSync('swiftc', [...commonFlags, '-target', 'arm64-apple-macos11.0', srcFile, '-o', arm64Bin], {
+    cwd: ROOT,
+    stdio: 'inherit',
+  });
+  const rX64 = spawnSync('swiftc', [...commonFlags, '-target', 'x86_64-apple-macos11.0', srcFile, '-o', x64Bin], {
+    cwd: ROOT,
+    stdio: 'inherit',
+  });
+
+  if (rArm.status === 0 && rX64.status === 0) {
+    const lipoRes = spawnSync('lipo', ['-create', arm64Bin, x64Bin, '-output', outBin], {
+      cwd: ROOT,
+      stdio: 'inherit',
+    });
+    fs.rmSync(arm64Bin, { force: true });
+    fs.rmSync(x64Bin, { force: true });
+    if (lipoRes.status === 0) {
+      fs.chmodSync(outBin, 0o755);
+      return;
+    }
+  }
+
+  // Fallback: host architecture
+  fs.rmSync(arm64Bin, { force: true });
+  fs.rmSync(x64Bin, { force: true });
+  run('swiftc', [...commonFlags, srcFile, '-o', outBin]);
+  fs.chmodSync(outBin, 0o755);
+}
+
 function buildWindows() {
+  buildWindowsNativeHelper();
   console.log('\n[TrackMyProgress] Packaging Windows x64 NSIS installer -> release/windows/');
   const outDir = path.join('release', 'windows');
   const cfgPath = writeTempBuilderConfig({
@@ -105,6 +182,7 @@ function buildMac() {
     return false;
   }
 
+  buildMacNativeHelper();
   console.log('\n[TrackMyProgress] Packaging macOS (x64 & arm64) DMG + ZIP -> release/mac/');
   const outDir = path.join('release', 'mac');
   const signingEnabled = hasAppleSigningCredentials();

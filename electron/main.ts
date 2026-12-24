@@ -8,6 +8,8 @@ import {
   pauseActiveSessionOnQuit,
   recoverUnfinishedSessionsOnBoot,
 } from './database/sessions';
+import { initActivityMonitor, shutdownActivityMonitor } from './activity/monitorEngine';
+import { registerActivityHandlers } from './ipc/activityHandlers';
 import { registerDashboardHandlers } from './ipc/dashboardHandlers';
 import { registerSessionHandlers } from './ipc/sessionHandlers';
 import { registerSubjectHandlers } from './ipc/subjectHandlers';
@@ -256,6 +258,11 @@ function gracefulShutdown(): void {
   }
   stopHeartbeat();
   try {
+    shutdownActivityMonitor();
+  } catch {
+    // Best-effort activity monitor shutdown
+  }
+  try {
     pauseActiveSessionOnQuit();
   } catch {
     // Best-effort pause on shutdown
@@ -289,6 +296,7 @@ if (!gotLock) {
     registerSessionHandlers();
     registerDashboardHandlers(() => mainWindow);
     registerUpdateHandlers();
+    registerActivityHandlers();
 
     initUpdater(
       () => mainWindow,
@@ -298,12 +306,14 @@ if (!gotLock) {
           startupUpdateTimer = null;
         }
         stopHeartbeat();
+        shutdownActivityMonitor();
       }
     );
 
     setupApplicationMenu();
     mainWindow = createMainWindow();
     startHeartbeat();
+    initActivityMonitor(() => mainWindow);
 
     // Check for updates shortly after startup without blocking initial render
     startupUpdateTimer = setTimeout(() => {
