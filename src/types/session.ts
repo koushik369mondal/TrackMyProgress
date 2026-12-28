@@ -1,4 +1,10 @@
 export type SessionStatus = 'running' | 'paused' | 'completed' | 'discarded';
+export type PauseReason =
+  | 'manual'
+  | 'lock-screen'
+  | 'suspend'
+  | 'shutdown'
+  | 'crash-recovery';
 
 export interface Session {
   id: number;
@@ -16,10 +22,18 @@ export interface Session {
   status: SessionStatus;
   last_resumed_at: string | null;
   last_heartbeat_at: string | null;
+  paused_at?: string | null;
+  pause_reason?: PauseReason | null;
   created_at: string;
   updated_at: string;
   elapsed_seconds: number;
   was_recovered?: boolean;
+}
+
+export interface AutoPausedEventPayload {
+  reason: 'lock-screen' | 'suspend' | 'shutdown';
+  message: string | null;
+  session: Session | null;
 }
 
 export interface SessionFilters {

@@ -47,7 +47,11 @@ function parseSessionFilters(raw: unknown): SessionFilters {
   return { subjectId, search, dateFrom, dateTo, sortOrder };
 }
 
-export function registerSessionHandlers(): void {
+export interface SessionHandlerHooks {
+  onUserSessionAction?: () => void;
+}
+
+export function registerSessionHandlers(hooks: SessionHandlerHooks = {}): void {
   ipcMain.handle('sessions:getAll', (_event, filters?: unknown) => {
     try {
       const parsedFilters = parseSessionFilters(filters);
@@ -81,7 +85,9 @@ export function registerSessionHandlers(): void {
   ipcMain.handle('sessions:start', (_event, subjectId: unknown) => {
     try {
       const validSubjectId = assertPositiveInt(subjectId, 'subject id');
-      return ok(startSession(validSubjectId));
+      const session = startSession(validSubjectId);
+      hooks.onUserSessionAction?.();
+      return ok(session);
     } catch (err) {
       return fail(err);
     }
@@ -90,7 +96,9 @@ export function registerSessionHandlers(): void {
   ipcMain.handle('sessions:pause', (_event, sessionId: unknown) => {
     try {
       const validId = assertPositiveInt(sessionId, 'session id');
-      return ok(pauseSession(validId));
+      const session = pauseSession(validId);
+      hooks.onUserSessionAction?.();
+      return ok(session);
     } catch (err) {
       return fail(err);
     }
@@ -99,7 +107,9 @@ export function registerSessionHandlers(): void {
   ipcMain.handle('sessions:resume', (_event, sessionId: unknown) => {
     try {
       const validId = assertPositiveInt(sessionId, 'session id');
-      return ok(resumeSession(validId));
+      const session = resumeSession(validId);
+      hooks.onUserSessionAction?.();
+      return ok(session);
     } catch (err) {
       return fail(err);
     }
@@ -121,7 +131,9 @@ export function registerSessionHandlers(): void {
           topic = assertOptionalString(topicArg, 'Topic', 160) ?? '';
         }
 
-        return ok(stopSession(validId, notes, topic));
+        const session = stopSession(validId, notes, topic);
+        hooks.onUserSessionAction?.();
+        return ok(session);
       } catch (err) {
         return fail(err);
       }
@@ -131,7 +143,9 @@ export function registerSessionHandlers(): void {
   ipcMain.handle('sessions:discard', (_event, sessionId: unknown) => {
     try {
       const validId = assertPositiveInt(sessionId, 'session id');
-      return ok(discardSession(validId));
+      const result = discardSession(validId);
+      hooks.onUserSessionAction?.();
+      return ok(result);
     } catch (err) {
       return fail(err);
     }

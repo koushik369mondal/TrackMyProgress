@@ -125,6 +125,19 @@ const MIGRATIONS: Migration[] = [
       seedActivityDefaults(db);
     },
   },
+  {
+    version: 4,
+    name: 'session_pause_metadata',
+    up: (db) => {
+      const sessionCols = getColumnNames(db, 'sessions');
+      if (!sessionCols.has('paused_at')) {
+        db.exec(`ALTER TABLE sessions ADD COLUMN paused_at TEXT`);
+      }
+      if (!sessionCols.has('pause_reason')) {
+        db.exec(`ALTER TABLE sessions ADD COLUMN pause_reason TEXT`);
+      }
+    },
+  },
 ];
 
 export function seedDefaultSubjects(db: Database.Database): void {

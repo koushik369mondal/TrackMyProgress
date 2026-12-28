@@ -42,6 +42,15 @@ const api = {
       topic?: string
     ) => ipcRenderer.invoke('sessions:updateNotes', id, notesOrPayload, topic),
     delete: (id: number) => ipcRenderer.invoke('sessions:delete', id),
+    onAutoPaused: (callback: (payload: unknown) => void) => {
+      const listener = (_event: IpcRendererEvent, payload: unknown) => {
+        callback(payload);
+      };
+      ipcRenderer.on('sessions:autoPaused', listener);
+      return () => {
+        ipcRenderer.removeListener('sessions:autoPaused', listener);
+      };
+    },
   },
   dashboard: {
     getStatistics: () => ipcRenderer.invoke('dashboard:getStatistics'),

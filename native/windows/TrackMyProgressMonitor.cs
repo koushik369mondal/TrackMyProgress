@@ -26,6 +26,53 @@ namespace TrackMyProgressMonitor
     internal static class NativeMethods
     {
         public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        public const uint NOTIFY_FOR_THIS_SESSION = 0;
+
+        public const uint WM_DESTROY = 0x0002;
+        public const uint WM_CLOSE = 0x0010;
+        public const uint WM_QUERYENDSESSION = 0x0011;
+        public const uint WM_ENDSESSION = 0x0016;
+        public const uint WM_POWERBROADCAST = 0x0218;
+        public const uint WM_WTSSESSION_CHANGE = 0x02B1;
+
+        public const int WTS_SESSION_LOGOFF = 0x6;
+        public const int WTS_SESSION_LOCK = 0x7;
+        public const int WTS_SESSION_UNLOCK = 0x8;
+
+        public const int PBT_APMSUSPEND = 0x0004;
+        public const int PBT_APMRESUMESUSPEND = 0x0007;
+        public const int PBT_APMRESUMEAUTOMATIC = 0x0012;
+
+        public delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct WNDCLASSEX
+        {
+            public uint cbSize;
+            public uint style;
+            public WndProcDelegate lpfnWndProc;
+            public int cbClsExtra;
+            public int cbWndExtra;
+            public IntPtr hInstance;
+            public IntPtr hIcon;
+            public IntPtr hCursor;
+            public IntPtr hbrBackground;
+            public string lpszMenuName;
+            public string lpszClassName;
+            public IntPtr hIconSm;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MSG
+        {
+            public IntPtr hwnd;
+            public uint message;
+            public IntPtr wParam;
+            public IntPtr lParam;
+            public uint time;
+            public int pt_x;
+            public int pt_y;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         public struct LASTINPUTINFO
@@ -48,6 +95,55 @@ namespace TrackMyProgressMonitor
 
         [DllImport("user32.dll")]
         public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern ushort RegisterClassExW(ref WNDCLASSEX lpwcx);
+
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern IntPtr CreateWindowExW(
+            uint dwExStyle,
+            string lpClassName,
+            string lpWindowName,
+            uint dwStyle,
+            int x,
+            int y,
+            int nWidth,
+            int nHeight,
+            IntPtr hWndParent,
+            IntPtr hMenu,
+            IntPtr hInstance,
+            IntPtr lpParam
+        );
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool DestroyWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr DefWindowProcW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetMessageW(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+        [DllImport("user32.dll")]
+        public static extern bool TranslateMessage(ref MSG lpMsg);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr DispatchMessageW(ref MSG lpMsg);
+
+        [DllImport("user32.dll")]
+        public static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern void PostQuitMessage(int nExitCode);
+
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        public static extern bool WTSRegisterSessionNotification(IntPtr hWnd, uint dwFlags);
+
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        public static extern bool WTSUnRegisterSessionNotification(IntPtr hWnd);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr GetModuleHandleW(string lpModuleName);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
@@ -72,6 +168,11 @@ namespace TrackMyProgressMonitor
         private static volatile int _pollIntervalMs = 1500;
         private static volatile bool _excludePrivate = true;
 
+        // Keep delegate alive for native session watcher window
+        private static NativeMethods.WndProcDelegate _sessionWndProc;
+        private static IntPtr _sessionHwnd = IntPtr.Zero;
+        private static bool _wtsRegistered = false;
+
         // Simple cache for browser address bar lookup keyed by (hwnd, title)
         private static IntPtr _cachedHwnd = IntPtr.Zero;
         private static string _cachedTitle = string.Empty;
@@ -85,14 +186,24 @@ namespace TrackMyProgressMonitor
             Console.OutputEncoding = new UTF8Encoding(false);
             Console.InputEncoding = new UTF8Encoding(false);
 
-            // Handle --once mode for quick CLI diagnostics/testing
+            // Handle --once and --watch-session modes
             bool onceMode = false;
+            bool watchSessionMode = false;
             for (int i = 0; i < args.Length; i++)
             {
                 if (string.Equals(args[i], "--once", StringComparison.OrdinalIgnoreCase))
                 {
                     onceMode = true;
                 }
+                else if (string.Equals(args[i], "--watch-session", StringComparison.OrdinalIgnoreCase))
+                {
+                    watchSessionMode = true;
+                }
+            }
+
+            if (watchSessionMode)
+            {
+                return RunSessionWatcher();
             }
 
             if (onceMode)
@@ -133,6 +244,162 @@ namespace TrackMyProgressMonitor
 
             WriteJson("{\"type\":\"stopped\"}");
             return 0;
+        }
+
+        private static int RunSessionWatcher()
+        {
+            IntPtr hInstance = NativeMethods.GetModuleHandleW(null);
+            string className = "TrackMyProgressSessionWatcher_" + Process.GetCurrentProcess().Id;
+            _sessionWndProc = SessionWatcherWndProc;
+
+            NativeMethods.WNDCLASSEX wc = new NativeMethods.WNDCLASSEX
+            {
+                cbSize = (uint)Marshal.SizeOf(typeof(NativeMethods.WNDCLASSEX)),
+                lpfnWndProc = _sessionWndProc,
+                hInstance = hInstance,
+                lpszClassName = className
+            };
+
+            if (NativeMethods.RegisterClassExW(ref wc) == 0)
+            {
+                int err = Marshal.GetLastWin32Error();
+                WriteJson("{\"type\":\"error\",\"mode\":\"watch-session\",\"message\":\"RegisterClassExW failed: " + err + "\"}");
+                return 1;
+            }
+
+            // Hidden top-level window (never shown) receives WM_WTSSESSION_CHANGE,
+            // WM_POWERBROADCAST, and WM_QUERYENDSESSION / WM_ENDSESSION with 0% CPU.
+            _sessionHwnd = NativeMethods.CreateWindowExW(
+                0,
+                className,
+                "TrackMyProgressSessionWatcher",
+                0,
+                0, 0, 0, 0,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                hInstance,
+                IntPtr.Zero
+            );
+
+            if (_sessionHwnd == IntPtr.Zero)
+            {
+                int err = Marshal.GetLastWin32Error();
+                WriteJson("{\"type\":\"error\",\"mode\":\"watch-session\",\"message\":\"CreateWindowExW failed: " + err + "\"}");
+                return 1;
+            }
+
+            _wtsRegistered = NativeMethods.WTSRegisterSessionNotification(
+                _sessionHwnd,
+                NativeMethods.NOTIFY_FOR_THIS_SESSION
+            );
+
+            if (!_wtsRegistered)
+            {
+                int err = Marshal.GetLastWin32Error();
+                WriteJson("{\"type\":\"error\",\"mode\":\"watch-session\",\"message\":\"WTSRegisterSessionNotification failed: " + err + "\"}");
+            }
+
+            // Exit cleanly when parent closes stdin or sends "stop"
+            Thread stdinThread = new Thread(() =>
+            {
+                try
+                {
+                    string line;
+                    while ((line = Console.ReadLine()) != null)
+                    {
+                        if (line.IndexOf("\"stop\"", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            break;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Ignore read errors during shutdown
+                }
+                finally
+                {
+                    IntPtr hwnd = _sessionHwnd;
+                    if (hwnd != IntPtr.Zero)
+                    {
+                        NativeMethods.PostMessageW(hwnd, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                    }
+                }
+            });
+            stdinThread.IsBackground = true;
+            stdinThread.Start();
+
+            WriteJson("{\"type\":\"ready\",\"mode\":\"watch-session\",\"wts\":" + (_wtsRegistered ? "true" : "false") + "}");
+
+            NativeMethods.MSG msg;
+            while (NativeMethods.GetMessageW(out msg, IntPtr.Zero, 0, 0) > 0)
+            {
+                NativeMethods.TranslateMessage(ref msg);
+                NativeMethods.DispatchMessageW(ref msg);
+            }
+
+            WriteJson("{\"type\":\"stopped\",\"mode\":\"watch-session\"}");
+            return 0;
+        }
+
+        private static IntPtr SessionWatcherWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+        {
+            switch (msg)
+            {
+                case NativeMethods.WM_WTSSESSION_CHANGE:
+                {
+                    int reason = wParam.ToInt32();
+                    if (reason == NativeMethods.WTS_SESSION_LOCK)
+                    {
+                        WriteJson("{\"type\":\"session_event\",\"event\":\"lock-screen\"}");
+                    }
+                    else if (reason == NativeMethods.WTS_SESSION_UNLOCK)
+                    {
+                        WriteJson("{\"type\":\"session_event\",\"event\":\"unlock-screen\"}");
+                    }
+                    else if (reason == NativeMethods.WTS_SESSION_LOGOFF)
+                    {
+                        WriteJson("{\"type\":\"session_event\",\"event\":\"shutdown\"}");
+                    }
+                    return IntPtr.Zero;
+                }
+
+                case NativeMethods.WM_POWERBROADCAST:
+                {
+                    int powerEvent = wParam.ToInt32();
+                    if (powerEvent == NativeMethods.PBT_APMSUSPEND)
+                    {
+                        WriteJson("{\"type\":\"session_event\",\"event\":\"suspend\"}");
+                    }
+                    else if (powerEvent == NativeMethods.PBT_APMRESUMEAUTOMATIC ||
+                             powerEvent == NativeMethods.PBT_APMRESUMESUSPEND)
+                    {
+                        WriteJson("{\"type\":\"session_event\",\"event\":\"resume\"}");
+                    }
+                    break;
+                }
+
+                case NativeMethods.WM_QUERYENDSESSION:
+                case NativeMethods.WM_ENDSESSION:
+                    WriteJson("{\"type\":\"session_event\",\"event\":\"shutdown\"}");
+                    break;
+
+                case NativeMethods.WM_CLOSE:
+                    NativeMethods.DestroyWindow(hWnd);
+                    return IntPtr.Zero;
+
+                case NativeMethods.WM_DESTROY:
+                    if (_wtsRegistered)
+                    {
+                        NativeMethods.WTSUnRegisterSessionNotification(hWnd);
+                        _wtsRegistered = false;
+                    }
+                    _sessionHwnd = IntPtr.Zero;
+                    NativeMethods.PostQuitMessage(0);
+                    return IntPtr.Zero;
+            }
+
+            return NativeMethods.DefWindowProcW(hWnd, msg, wParam, lParam);
         }
 
         private static void ReadCommandsLoop()

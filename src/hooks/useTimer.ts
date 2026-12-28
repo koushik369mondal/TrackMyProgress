@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Session } from '../types/session';
+import type { AutoPausedEventPayload, Session } from '../types/session';
 
 function calculateElapsedSeconds(session: Session | null, nowMs: number): number {
   if (!session) return 0;
@@ -19,6 +19,7 @@ function calculateElapsedSeconds(session: Session | null, nowMs: number): number
 
 interface UseTimerOptions {
   onDataChanged?: () => void;
+  onAutoPaused?: (payload: AutoPausedEventPayload) => void;
 }
 
 export function useTimer(options: UseTimerOptions = {}) {
@@ -33,6 +34,8 @@ export function useTimer(options: UseTimerOptions = {}) {
   const wasRunningBeforeNotesRef = useRef(false);
   const onDataChangedRef = useRef(options.onDataChanged);
   onDataChangedRef.current = options.onDataChanged;
+  const onAutoPausedRef = useRef(options.onAutoPaused);
+  onAutoPausedRef.current = options.onAutoPaused;
 
   const syncActiveSession = useCallback(async (checkRecovery = false) => {
     try {
@@ -58,6 +61,20 @@ export function useTimer(options: UseTimerOptions = {}) {
   useEffect(() => {
     void syncActiveSession(true);
   }, [syncActiveSession]);
+
+  // Listen for system lock/sleep/shutdown auto-pause events from the main process.
+  // Freezes the displayed timer immediately and NEVER auto-resumes.
+  useEffect(() => {
+    const unsubscribe = window.trackMyProgress.sessions.onAutoPaused((payload) => {
+      wasRunningBeforeNotesRef.current = false;
+      if (payload.session) {
+        setActiveSession(payload.session);
+        setElapsedSeconds(calculateElapsedSeconds(payload.session, Date.now()));
+      }
+      onAutoPausedRef.current?.(payload);
+    });
+    return unsubscribe;
+  }, []);
 
   // Timestamp-accurate ticker: polls Date.now() every 250ms only while running,
   // updating React state solely when the displayed whole second changes.

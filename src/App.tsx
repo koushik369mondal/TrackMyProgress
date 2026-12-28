@@ -58,13 +58,16 @@ export const App: React.FC = () => {
   const [toast, setToast] = useState<Toast | null>(null);
   const [quickDetailSession, setQuickDetailSession] = useState<Session | null>(null);
 
-  const notify = useCallback((message: string, type: 'success' | 'error' = 'success') => {
-    const id = Date.now();
-    setToast({ id, message, type });
-    window.setTimeout(() => {
-      setToast((prev) => (prev?.id === id ? null : prev));
-    }, 3600);
-  }, []);
+  const notify = useCallback(
+    (message: string, type: 'success' | 'error' = 'success', durationMs = 3600) => {
+      const id = Date.now();
+      setToast({ id, message, type });
+      window.setTimeout(() => {
+        setToast((prev) => (prev?.id === id ? null : prev));
+      }, durationMs);
+    },
+    []
+  );
 
   const bumpRefresh = useCallback(() => {
     setRefreshToken((n) => n + 1);
@@ -84,6 +87,11 @@ export const App: React.FC = () => {
     onDataChanged: () => {
       bumpRefresh();
       void refreshSubjects();
+    },
+    onAutoPaused: (payload) => {
+      if (payload.message) {
+        notify(payload.message, 'success', 10000);
+      }
     },
   });
 

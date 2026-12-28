@@ -2,6 +2,12 @@ import { getDatabase } from './connection';
 import { seedDefaultSubjects } from './migrations';
 
 export type SessionStatus = 'running' | 'paused' | 'completed' | 'discarded';
+export type PauseReason =
+  | 'manual'
+  | 'lock-screen'
+  | 'suspend'
+  | 'shutdown'
+  | 'crash-recovery';
 
 export interface SessionRecord {
   id: number;
@@ -19,6 +25,8 @@ export interface SessionRecord {
   status: SessionStatus;
   last_resumed_at: string | null;
   last_heartbeat_at: string | null;
+  paused_at: string | null;
+  pause_reason: PauseReason | null;
   created_at: string;
   updated_at: string;
   elapsed_seconds: number;
@@ -79,6 +87,8 @@ interface RawSessionRow {
   status: SessionStatus;
   last_resumed_at: string | null;
   last_heartbeat_at: string | null;
+  paused_at: string | null;
+  pause_reason: PauseReason | null;
   created_at: string;
   updated_at: string;
 }
@@ -126,6 +136,8 @@ function mapSession(row: RawSessionRow, nowMs = Date.now()): SessionRecord {
     status: row.status,
     last_resumed_at: row.last_resumed_at,
     last_heartbeat_at: row.last_heartbeat_at,
+    paused_at: row.paused_at ?? null,
+    pause_reason: row.pause_reason ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
     elapsed_seconds: Math.floor(elapsedMs / 1000),
@@ -149,6 +161,8 @@ const SESSION_SELECT_BASE = `
     sess.status,
     sess.last_resumed_at,
     sess.last_heartbeat_at,
+    sess.paused_at,
+    sess.pause_reason,
     sess.created_at,
     sess.updated_at
   FROM sessions sess
@@ -199,9 +213,11 @@ export function recoverUnfinishedSessionsOnBoot(): SessionRecord | null {
             duration_seconds = ?,
             last_resumed_at = NULL,
             last_heartbeat_at = NULL,
+            paused_at = ?,
+            pause_reason = 'crash-recovery',
             updated_at = ?
         WHERE id = ?
-      `).run(newAccumulatedMs, newDurationSeconds, nowIso, row.id);
+      `).run(newAccumulatedMs, newDurationSeconds, new Date(safeRefMs).toISOString(), nowIso, row.id);
     }
 
     recoveredSessionId = row.id;
@@ -239,18 +255,27 @@ export function checkpointRunningSession(): void {
 }
 
 /**
- * Called during clean app shutdown (`before-quit`).
- * Accurately persists the running session's elapsed duration and pauses it so
- * no study time is lost and closed-app time is never counted.
+ * Atomically and idempotently pauses the currently running study session due to a
+ * system lifecycle event (screen lock, sleep, or shutdown).
+ *
+ * Returns `{ paused: false, session: null }` when no session is running or when
+ * the session is already paused (preventing duplicate pause events and preserving
+ * the original pause timestamp and accumulated duration).
  */
-export function pauseActiveSessionOnQuit(): void {
+export function pauseActiveSessionForSystemEvent(
+  reason: 'lock-screen' | 'suspend' | 'shutdown',
+  referenceMs = Date.now()
+): { paused: boolean; session: SessionRecord | null } {
   const db = getDatabase();
-  const nowMs = Date.now();
-  const nowIso = new Date(nowMs).toISOString();
+  const wallNowMs = Date.now();
+  const safeNowMs = Number.isFinite(referenceMs) ? Math.min(referenceMs, wallNowMs) : wallNowMs;
+  const nowIso = new Date(safeNowMs).toISOString();
 
   const tx = db.transaction(() => {
     const row = db
-      .prepare(`SELECT id, status, duration_seconds, accumulated_ms, last_resumed_at FROM sessions WHERE status = 'running' LIMIT 1`)
+      .prepare(
+        `SELECT id, status, duration_seconds, accumulated_ms, last_resumed_at FROM sessions WHERE status = 'running' LIMIT 1`
+      )
       .get() as
       | {
           id: number;
@@ -261,26 +286,55 @@ export function pauseActiveSessionOnQuit(): void {
         }
       | undefined;
 
-    if (!row) return;
+    if (!row) {
+      runningSessionId = null;
+      return { paused: false, session: null };
+    }
 
-    const newAccumulatedMs = computeElapsedMs(row, nowMs);
+    const newAccumulatedMs = computeElapsedMs(row, safeNowMs);
     const newDurationSeconds = Math.floor(newAccumulatedMs / 1000);
 
-    db.prepare(`
-      UPDATE sessions
-      SET status = 'paused',
-          accumulated_ms = ?,
-          duration_seconds = ?,
-          last_resumed_at = NULL,
-          last_heartbeat_at = NULL,
-          updated_at = ?
-      WHERE id = ?
-    `).run(newAccumulatedMs, newDurationSeconds, nowIso, row.id);
+    const updateRes = db
+      .prepare(`
+        UPDATE sessions
+        SET status = 'paused',
+            accumulated_ms = ?,
+            duration_seconds = ?,
+            last_resumed_at = NULL,
+            last_heartbeat_at = NULL,
+            paused_at = ?,
+            pause_reason = ?,
+            updated_at = ?
+        WHERE id = ? AND status = 'running'
+      `)
+      .run(newAccumulatedMs, newDurationSeconds, nowIso, reason, nowIso, row.id);
 
     runningSessionId = null;
+
+    if (updateRes.changes === 0) {
+      return { paused: false, session: null };
+    }
+
+    const updated = db
+      .prepare(`${SESSION_SELECT_BASE} WHERE sess.id = ?`)
+      .get(row.id) as RawSessionRow | undefined;
+
+    return {
+      paused: true,
+      session: updated ? mapSession(updated, safeNowMs) : null,
+    };
   });
 
-  tx.immediate();
+  return tx.immediate();
+}
+
+/**
+ * Called during clean app shutdown (`before-quit` / `shutdown` / `session-end`).
+ * Accurately persists the running session's elapsed duration and pauses it so
+ * no study time is lost and closed-app time is never counted.
+ */
+export function pauseActiveSessionOnQuit(): void {
+  pauseActiveSessionForSystemEvent('shutdown');
 }
 
 export function getActiveSession(): SessionRecord | null {
@@ -366,7 +420,7 @@ export function startSession(subjectId: number): SessionRecord {
   return tx.immediate();
 }
 
-export function pauseSession(sessionId: number): SessionRecord {
+export function pauseSession(sessionId: number, reason: PauseReason = 'manual'): SessionRecord {
   const db = getDatabase();
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -388,7 +442,7 @@ export function pauseSession(sessionId: number): SessionRecord {
       throw new Error('Study session not found.');
     }
     if (row.status === 'paused') {
-      // Idempotent pause
+      // Idempotent pause — preserve original pause metadata & elapsed duration
       const current = db
         .prepare(`${SESSION_SELECT_BASE} WHERE sess.id = ?`)
         .get(sessionId) as RawSessionRow;
@@ -409,9 +463,11 @@ export function pauseSession(sessionId: number): SessionRecord {
           duration_seconds = ?,
           last_resumed_at = NULL,
           last_heartbeat_at = NULL,
+          paused_at = ?,
+          pause_reason = ?,
           updated_at = ?
       WHERE id = ?
-    `).run(newAccumulatedMs, newDurationSeconds, nowIso, sessionId);
+    `).run(newAccumulatedMs, newDurationSeconds, nowIso, reason, nowIso, sessionId);
 
     runningSessionId = null;
 
@@ -462,6 +518,8 @@ export function resumeSession(sessionId: number): SessionRecord {
       SET status = 'running',
           last_resumed_at = ?,
           last_heartbeat_at = ?,
+          paused_at = NULL,
+          pause_reason = NULL,
           updated_at = ?
       WHERE id = ?
     `).run(nowIso, nowIso, nowIso, sessionId);
@@ -520,6 +578,8 @@ export function stopSession(
           notes = ?,
           last_resumed_at = NULL,
           last_heartbeat_at = NULL,
+          paused_at = NULL,
+          pause_reason = NULL,
           updated_at = ?
       WHERE id = ?
     `).run(

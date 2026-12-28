@@ -1,14 +1,30 @@
-import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  powerMonitor,
+  type MenuItemConstructorOptions,
+} from 'electron';
+import { spawn, type ChildProcessByStdio } from 'child_process';
+import type { Readable, Writable } from 'stream';
 import fs from 'fs';
 import path from 'path';
-import { closeDatabase, initDatabase } from './database/connection';
+import readline from 'readline';
+import { checkpointDatabase, closeDatabase, initDatabase } from './database/connection';
 import {
   checkpointRunningSession,
+  getActiveSession,
   hasRunningSession,
+  pauseActiveSessionForSystemEvent,
   pauseActiveSessionOnQuit,
   recoverUnfinishedSessionsOnBoot,
+  type SessionRecord,
 } from './database/sessions';
-import { initActivityMonitor, shutdownActivityMonitor } from './activity/monitorEngine';
+import {
+  initActivityMonitor,
+  resolveHelperPath,
+  shutdownActivityMonitor,
+} from './activity/monitorEngine';
 import { registerActivityHandlers } from './ipc/activityHandlers';
 import { registerDashboardHandlers } from './ipc/dashboardHandlers';
 import { registerSessionHandlers } from './ipc/sessionHandlers';
@@ -18,8 +34,24 @@ import { checkForUpdates, initUpdater } from './updater';
 
 let mainWindow: BrowserWindow | null = null;
 let heartbeatTimer: NodeJS.Timeout | null = null;
+let lastHeartbeatTickMs: number | null = null;
 let startupUpdateTimer: NodeJS.Timeout | null = null;
 let isShuttingDown = false;
+let systemPauseListenersRegistered = false;
+let sessionWatcherProc: ChildProcessByStdio<Writable, Readable, null> | null = null;
+let pendingSystemPauseNotice: {
+  sessionId: number;
+  reason: 'lock-screen' | 'suspend';
+  message: string;
+} | null = null;
+let unlockNoticeTimer: NodeJS.Timeout | null = null;
+
+const HEARTBEAT_INTERVAL_MS = 5000;
+const SLEEP_GAP_THRESHOLD_MS = 15000;
+const LOCK_PAUSE_MESSAGE =
+  'Study timer automatically paused because your screen was locked.';
+const SLEEP_PAUSE_MESSAGE =
+  'Study timer automatically paused because your computer went to sleep.';
 
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
 const IS_MAC = process.platform === 'darwin';
@@ -211,6 +243,18 @@ function createMainWindow(): BrowserWindow {
     win.show();
   });
 
+  win.on('query-session-end', () => {
+    // Earliest Windows shutdown/logoff warning (WM_QUERYENDSESSION) — pause & flush safely
+    // without closing the DB in case the user cancels shutdown.
+    handleSystemAutoPause('shutdown');
+  });
+
+  win.on('session-end', () => {
+    // Windows native shutdown/logoff notification (WM_ENDSESSION)
+    handleSystemAutoPause('shutdown');
+    gracefulShutdown();
+  });
+
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null;
@@ -226,20 +270,259 @@ function createMainWindow(): BrowserWindow {
   return win;
 }
 
+function emitAutoPaused(
+  reason: 'lock-screen' | 'suspend' | 'shutdown',
+  message: string | null,
+  session: SessionRecord | null
+): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('sessions:autoPaused', {
+    reason,
+    message,
+    session,
+  });
+}
+
+function clearPendingSystemPauseNotice(): void {
+  pendingSystemPauseNotice = null;
+  if (unlockNoticeTimer) {
+    clearTimeout(unlockNoticeTimer);
+    unlockNoticeTimer = null;
+  }
+}
+
+function getSafeSystemIdleState(): 'active' | 'idle' | 'locked' | 'unknown' {
+  try {
+    return powerMonitor.getSystemIdleState(1);
+  } catch {
+    return 'unknown';
+  }
+}
+
+function handleSystemAutoPause(
+  reason: 'lock-screen' | 'suspend' | 'shutdown',
+  referenceMs?: number
+): void {
+  try {
+    const result = pauseActiveSessionForSystemEvent(reason, referenceMs);
+    if (!result.paused || !result.session) {
+      return;
+    }
+
+    lastHeartbeatTickMs = null;
+
+    if (reason === 'shutdown') {
+      try {
+        checkpointDatabase();
+      } catch {
+        // Best-effort WAL checkpoint before OS terminates the process
+      }
+    } else if (reason === 'lock-screen') {
+      pendingSystemPauseNotice = {
+        sessionId: result.session.id,
+        reason: 'lock-screen',
+        message: LOCK_PAUSE_MESSAGE,
+      };
+    } else if (reason === 'suspend' && !pendingSystemPauseNotice) {
+      // Preserve lock-screen message when lock-screen and suspend fire together
+      pendingSystemPauseNotice = {
+        sessionId: result.session.id,
+        reason: 'suspend',
+        message: SLEEP_PAUSE_MESSAGE,
+      };
+    }
+
+    // Freeze renderer timer immediately without showing a toast until unlock/wake
+    emitAutoPaused(reason, null, result.session);
+  } catch {
+    // Never crash the main process during system power transitions
+  }
+}
+
+function deliverPendingSystemPauseNotice(trigger: 'unlock-screen' | 'resume'): void {
+  if (!pendingSystemPauseNotice) return;
+
+  // When waking from sleep while still on the Windows lock screen, wait for unlock-screen
+  // so the user sees the notification after unlocking instead of missing it on the lock screen.
+  if (trigger === 'resume') {
+    if (
+      pendingSystemPauseNotice.reason === 'lock-screen' ||
+      getSafeSystemIdleState() === 'locked'
+    ) {
+      return;
+    }
+  }
+
+  const notice = pendingSystemPauseNotice;
+  pendingSystemPauseNotice = null;
+
+  if (unlockNoticeTimer) {
+    clearTimeout(unlockNoticeTimer);
+  }
+
+  // Slight delay so the monitor wakes up and the user clearly sees the notification
+  unlockNoticeTimer = setTimeout(() => {
+    unlockNoticeTimer = null;
+    try {
+      const current = getActiveSession();
+      if (current && current.id === notice.sessionId && current.status === 'paused') {
+        emitAutoPaused(notice.reason, notice.message, current);
+      }
+    } catch {
+      // Ignore transient read error on wake
+    }
+  }, 350);
+}
+
+function startNativeSessionWatcher(): void {
+  if (process.platform !== 'win32' || sessionWatcherProc || isShuttingDown) {
+    return;
+  }
+
+  const helperPath = resolveHelperPath();
+  if (!helperPath) {
+    return;
+  }
+
+  try {
+    const proc = spawn(helperPath, ['--watch-session'], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+    sessionWatcherProc = proc;
+
+    const rl = readline.createInterface({ input: proc.stdout });
+    rl.on('line', (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      try {
+        const msg = JSON.parse(trimmed) as { type?: string; event?: string };
+        if (msg.type !== 'session_event') return;
+
+        if (msg.event === 'lock-screen') {
+          handleSystemAutoPause('lock-screen');
+        } else if (msg.event === 'unlock-screen') {
+          deliverPendingSystemPauseNotice('unlock-screen');
+        } else if (msg.event === 'suspend') {
+          handleSystemAutoPause('suspend');
+        } else if (msg.event === 'resume') {
+          deliverPendingSystemPauseNotice('resume');
+        } else if (msg.event === 'shutdown') {
+          handleSystemAutoPause('shutdown');
+        }
+      } catch {
+        // Ignore malformed lines
+      }
+    });
+
+    proc.on('error', () => {
+      rl.close();
+      if (sessionWatcherProc === proc) {
+        sessionWatcherProc = null;
+      }
+    });
+
+    proc.on('exit', () => {
+      rl.close();
+      if (sessionWatcherProc === proc) {
+        sessionWatcherProc = null;
+      }
+    });
+  } catch {
+    sessionWatcherProc = null;
+  }
+}
+
+function stopNativeSessionWatcher(): void {
+  const proc = sessionWatcherProc;
+  sessionWatcherProc = null;
+  if (!proc) return;
+  try {
+    proc.stdin.write('{"cmd":"stop"}\n');
+    proc.stdin.end();
+  } catch {
+    // Ignore broken pipe during shutdown
+  }
+  setTimeout(() => {
+    if (!proc.killed) {
+      try {
+        proc.kill();
+      } catch {
+        // Ignore
+      }
+    }
+  }, 500);
+}
+
+function registerSystemPowerListeners(): void {
+  if (systemPauseListenersRegistered) return;
+  systemPauseListenersRegistered = true;
+
+  // Lock screen (Win + L / macOS lock): immediately pause active timer
+  powerMonitor.on('lock-screen', () => {
+    handleSystemAutoPause('lock-screen');
+  });
+
+  // Unlock screen: NEVER auto-resume; inform the user that the timer was paused
+  powerMonitor.on('unlock-screen', () => {
+    deliverPendingSystemPauseNotice('unlock-screen');
+  });
+
+  // Sleep / suspend: immediately pause before system enters sleep
+  powerMonitor.on('suspend', () => {
+    handleSystemAutoPause('suspend');
+  });
+
+  // Wake / resume: NEVER auto-resume; notify if paused specifically by sleep
+  powerMonitor.on('resume', () => {
+    deliverPendingSystemPauseNotice('resume');
+  });
+
+  // Shutdown (Linux/macOS; Windows also triggers win 'query-session-end' / 'session-end' & app 'before-quit')
+  powerMonitor.on('shutdown', () => {
+    handleSystemAutoPause('shutdown');
+    gracefulShutdown();
+  });
+
+  // Lightweight Windows native WTSRegisterSessionNotification fallback (0% CPU)
+  startNativeSessionWatcher();
+}
+
 function startHeartbeat(): void {
   if (heartbeatTimer) {
     clearInterval(heartbeatTimer);
   }
+  lastHeartbeatTickMs = null;
+
   // Runs lightweight heartbeat every 5s ONLY when a session is actively running
   heartbeatTimer = setInterval(() => {
-    if (hasRunningSession()) {
-      try {
-        checkpointRunningSession();
-      } catch {
-        // Ignore transient checkpoint errors
-      }
+    if (!hasRunningSession()) {
+      lastHeartbeatTickMs = null;
+      return;
     }
-  }, 5000);
+
+    const nowMs = Date.now();
+
+    // Fallback 1: Detect unnotified sleep / Modern Standby via wall-clock gap
+    if (lastHeartbeatTickMs !== null && nowMs - lastHeartbeatTickMs > SLEEP_GAP_THRESHOLD_MS) {
+      handleSystemAutoPause('suspend', lastHeartbeatTickMs);
+      return;
+    }
+
+    // Fallback 2: Detect missed lock-screen event via OS idle/lock state check
+    if (getSafeSystemIdleState() === 'locked') {
+      handleSystemAutoPause('lock-screen', lastHeartbeatTickMs ?? nowMs);
+      return;
+    }
+
+    lastHeartbeatTickMs = nowMs;
+
+    try {
+      checkpointRunningSession();
+    } catch {
+      // Ignore transient checkpoint errors
+    }
+  }, HEARTBEAT_INTERVAL_MS);
 }
 
 function stopHeartbeat(): void {
@@ -247,6 +530,7 @@ function stopHeartbeat(): void {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
   }
+  lastHeartbeatTickMs = null;
 }
 
 function gracefulShutdown(): void {
@@ -256,7 +540,9 @@ function gracefulShutdown(): void {
     clearTimeout(startupUpdateTimer);
     startupUpdateTimer = null;
   }
+  clearPendingSystemPauseNotice();
   stopHeartbeat();
+  stopNativeSessionWatcher();
   try {
     shutdownActivityMonitor();
   } catch {
@@ -293,7 +579,9 @@ if (!gotLock) {
     recoverUnfinishedSessionsOnBoot();
 
     registerSubjectHandlers();
-    registerSessionHandlers();
+    registerSessionHandlers({
+      onUserSessionAction: clearPendingSystemPauseNotice,
+    });
     registerDashboardHandlers(() => mainWindow);
     registerUpdateHandlers();
     registerActivityHandlers();
@@ -305,12 +593,15 @@ if (!gotLock) {
           clearTimeout(startupUpdateTimer);
           startupUpdateTimer = null;
         }
+        clearPendingSystemPauseNotice();
         stopHeartbeat();
+        stopNativeSessionWatcher();
         shutdownActivityMonitor();
       }
     );
 
     setupApplicationMenu();
+    registerSystemPowerListeners();
     mainWindow = createMainWindow();
     startHeartbeat();
     initActivityMonitor(() => mainWindow);

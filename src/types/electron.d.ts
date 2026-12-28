@@ -1,5 +1,6 @@
 import type {
   AppSettingsInfo,
+  AutoPausedEventPayload,
   DashboardStatistics,
   Session,
   SessionFilters,
@@ -62,6 +63,7 @@ export interface TrackMyProgressAPI {
       topic?: string
     ) => Promise<IpcResult<Session>>;
     delete: (id: number) => Promise<IpcResult<{ deletedId: number }>>;
+    onAutoPaused: (callback: (payload: AutoPausedEventPayload) => void) => () => void;
   };
   dashboard: {
     getStatistics: () => Promise<IpcResult<DashboardStatistics>>;
